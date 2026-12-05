@@ -13,6 +13,6 @@ make install
 ~/.local/bin/spotify-liked login <client id>
 ```
 
-`make uninstall` to remove.
+Use another key with `make install KEY=F6` (F1 to F12). `make uninstall` to remove.
 
 While Spotify is open this replaces any other `hidutil` key remapping you have.

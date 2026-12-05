@@ -1,6 +1,6 @@
-// spotify-liked: F4 saves the current Spotify track to Liked Songs while Spotify is running.
+// spotify-liked: a key (default F4) saves the current Spotify track to Liked Songs while Spotify is running.
 //   spotify-liked login <client_id>   one-time OAuth (PKCE) login
-//   spotify-liked                     run the agent (started by launchd)
+//   spotify-liked [F1-F12]            run the agent (started by launchd)
 import AppKit
 import Carbon
 import CryptoKit
@@ -121,57 +121,83 @@ func notify(_ text: String, symbol: String = "heart.fill") {
         fx.addSubview(icon); fx.addSubview(label)
         panel.contentView = fx
         panel.alphaValue = 0; panel.orderFrontRegardless()
-        NSAnimationContext.runAnimationGroup { $0.duration = 0.2; panel.animator().alphaValue = 1 }
+        NSAnimationContext.runAnimationGroup { $0.duration = 0.1; panel.animator().alphaValue = 1 }
         hud = panel
         hudHide?.cancel()
         let hide = DispatchWorkItem {
-            NSAnimationContext.runAnimationGroup({ $0.duration = 0.2; panel.animator().alphaValue = 0 },
+            NSAnimationContext.runAnimationGroup({ $0.duration = 0.15; panel.animator().alphaValue = 0 },
                                                  completionHandler: { panel.orderOut(nil) })
         }
         hudHide = hide
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: hide)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: hide)
+    }
+}
+
+// Liked state per track, fetched when a song starts so the key press can answer instantly.
+var liked: [String: Bool] = [:]
+
+func api(_ method: String, _ path: String, _ uri: String, _ done: @escaping (Int, Data?) -> Void) {
+    DispatchQueue.global().async {
+        guard let tok = accessToken() else { done(401, nil); return }
+        var c = URLComponents(string: "https://api.spotify.com/v1" + path)!
+        c.queryItems = [.init(name: "uris", value: uri)]
+        var r = URLRequest(url: c.url!); r.httpMethod = method
+        r.setValue("Bearer \(tok)", forHTTPHeaderField: "Authorization")
+        URLSession.shared.dataTask(with: r) { d, resp, _ in
+            done((resp as? HTTPURLResponse)?.statusCode ?? 0, d)
+        }.resume()
+    }
+}
+
+func prefetch(_ uri: String) {
+    guard uri.hasPrefix("spotify:track:"), liked[uri] == nil else { return }
+    api("GET", "/me/library/contains", uri) { _, d in
+        if let v = (d.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [Bool] })?.first {
+            DispatchQueue.main.async { if liked[uri] == nil { liked[uri] = v } }
+        }
     }
 }
 
 func likeCurrent() {
     guard let uri = currentTrack, uri.hasPrefix("spotify:track:") else { notify("No track playing", symbol: "music.note"); return }
-    DispatchQueue.global().async {
-        guard let tok = accessToken() else { notify("Not logged in. Run: spotify-liked login <client_id>"); return }
-        var c = URLComponents(string: "https://api.spotify.com/v1/me/library/contains")!
-        c.queryItems = [.init(name: "uris", value: uri)]
-        var check = URLRequest(url: c.url!)
-        check.setValue("Bearer \(tok)", forHTTPHeaderField: "Authorization")
-        let sem = DispatchSemaphore(value: 0); var already = false
-        URLSession.shared.dataTask(with: check) { d, _, _ in
-            already = (d.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [Bool] })?.first == true
-            sem.signal()
-        }.resume(); sem.wait()
-        if already { notify("Already in Liked Songs", symbol: "checkmark"); return }
-        c.path = "/v1/me/library"
-        var r = URLRequest(url: c.url!); r.httpMethod = "PUT"
-        r.setValue("Bearer \(tok)", forHTTPHeaderField: "Authorization")
-        URLSession.shared.dataTask(with: r) { d, resp, _ in
-            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
-            if (200..<300).contains(code) { notify("Added to Liked Songs"); log("liked \(uri)") }
-            else { notify("Couldn't like song (\(code))"); log("error \(code): \(String(decoding: d ?? Data(), as: UTF8.self))") }
-        }.resume()
+    if liked[uri] == true { notify("Already in Liked Songs", symbol: "checkmark"); return }
+    notify("Added to Liked Songs")
+    liked[uri] = true
+    api("PUT", "/me/library", uri) { code, d in
+        if (200..<300).contains(code) { log("liked \(uri)"); return }
+        DispatchQueue.main.async { liked[uri] = nil }
+        notify(code == 401 ? "Not logged in" : "Couldn't like song (\(code))", symbol: "xmark")
+        log("error \(code): \(String(decoding: d ?? Data(), as: UTF8.self))")
     }
 }
 
-// Remap the top-row F4 (Spotlight 0x0C/0x221 on newer Macs, Launchpad 0xFF01/0x04 on older) to a real F4 only while Spotify runs.
+// Pick the key with the first argument (default F4). Mac keyboards send a media/system
+// key from the top row, so while Spotify runs that key is remapped to a real F-key with hidutil.
+let keys: [String: (vk: Int, hid: Int, top: [Int])] = [
+    "F1": (kVK_F1, 0x3A, [0xC00000070]),  "F2": (kVK_F2, 0x3B, [0xC0000006F]),
+    "F3": (kVK_F3, 0x3C, [0xFF0100000010]),   "F4": (kVK_F4, 0x3D, [0xC00000221, 0xFF0100000004]),
+    "F5": (kVK_F5, 0x3E, [0xC000000CF]),      "F6": (kVK_F6, 0x3F, [0x10000009B]),
+    "F7": (kVK_F7, 0x40, [0xC000000B6]),      "F8": (kVK_F8, 0x41, [0xC000000CD]),
+    "F9": (kVK_F9, 0x42, [0xC000000B5]),      "F10": (kVK_F10, 0x43, [0xC000000E2]),
+    "F11": (kVK_F11, 0x44, [0xC000000EA]),    "F12": (kVK_F12, 0x45, [0xC000000E9]),
+]
+let keyName = CommandLine.arguments.count > 1 && keys[CommandLine.arguments[1].uppercased()] != nil
+    ? CommandLine.arguments[1].uppercased() : "F4"
+let key = keys[keyName]!
+
 func hidutil(_ on: Bool) {
-    let map = on ? #"{"UserKeyMapping":[{"HIDKeyboardModifierMappingSrc":0xC00000221,"HIDKeyboardModifierMappingDst":0x70000003D},{"HIDKeyboardModifierMappingSrc":0xFF0100000004,"HIDKeyboardModifierMappingDst":0x70000003D}]}"#
-                 : #"{"UserKeyMapping":[]}"#
+    let maps = on ? key.top.map { #"{"HIDKeyboardModifierMappingSrc":\#($0),"HIDKeyboardModifierMappingDst":\#(0x700000000 + key.hid)}"# } : []
     let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/bin/hidutil")
-    p.arguments = ["property", "--set", map]; p.standardOutput = FileHandle.nullDevice
+    p.arguments = ["property", "--set", #"{"UserKeyMapping":["# + maps.joined(separator: ",") + "]}"]
+    p.standardOutput = FileHandle.nullDevice
     try? p.run(); p.waitUntilExit()
 }
 
 func setActive(_ on: Bool) {
     if on, hotKeyRef == nil {
-        RegisterEventHotKey(UInt32(kVK_F4), 0, EventHotKeyID(signature: 0x53504c4b, id: 1),
+        RegisterEventHotKey(UInt32(key.vk), 0, EventHotKeyID(signature: 0x53504c4b, id: 1),
                             GetApplicationEventTarget(), 0, &hotKeyRef)
-        hidutil(true); log("active")
+        hidutil(true); log("active (\(keyName))")
     } else if !on, let h = hotKeyRef {
         UnregisterEventHotKey(h); hotKeyRef = nil; hidutil(false); currentTrack = nil; log("inactive")
     }
@@ -185,7 +211,7 @@ func runAgent() {
 
     DistributedNotificationCenter.default().addObserver(forName: .init("com.spotify.client.PlaybackStateChanged"),
                                                         object: nil, queue: .main) { n in
-        if let id = n.userInfo?["Track ID"] as? String { currentTrack = id }
+        if let id = n.userInfo?["Track ID"] as? String { currentTrack = id; prefetch(id) }
     }
     let ws = NSWorkspace.shared.notificationCenter
     for (name, on) in [(NSWorkspace.didLaunchApplicationNotification, true), (NSWorkspace.didTerminateApplicationNotification, false)] {
@@ -197,7 +223,7 @@ func runAgent() {
     setActive(running)
     if running {  // seed current track once (playback notifications only arrive on change)
         if let s = NSAppleScript(source: "tell application \"Spotify\" to id of current track")?.executeAndReturnError(nil).stringValue {
-            currentTrack = s
+            currentTrack = s; prefetch(s)
         }
     }
     signal(SIGTERM) { _ in hidutil(false); exit(0) }

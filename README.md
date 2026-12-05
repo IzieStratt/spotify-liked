@@ -14,3 +14,5 @@ make install
 ```
 
 `make uninstall` to remove.
+
+While Spotify is open this replaces any other `hidutil` key remapping you have.

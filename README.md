@@ -15,4 +15,6 @@ make install
 
 Use another key with `make install KEY=F6` (F1 to F12). `make uninstall` to remove.
 
-While Spotify is open this replaces any other `hidutil` key remapping you have.
+Add `PLAY=1` to make F8 (play/pause) always go to Spotify, opening it if it's closed, instead of Apple Music.
+
+While Spotify is open (or always, with `PLAY=1`) this replaces any other `hidutil` key remapping you have.

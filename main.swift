@@ -1,6 +1,6 @@
 // spotify-liked: a key (default F4) saves the current Spotify track to Liked Songs while Spotify is running.
 //   spotify-liked login <client_id>   one-time OAuth (PKCE) login
-//   spotify-liked [F1-F12]            run the agent (started by launchd)
+//   spotify-liked [F1-F12] [--play]   run the agent (started by launchd); --play sends F8 to Spotify
 import AppKit
 import Carbon
 import CryptoKit
@@ -185,12 +185,28 @@ let keyName = CommandLine.arguments.count > 1 && keys[CommandLine.arguments[1].u
     ? CommandLine.arguments[1].uppercased() : "F4"
 let key = keys[keyName]!
 
-func hidutil(_ on: Bool) {
-    let maps = on ? key.top.map { #"{"HIDKeyboardModifierMappingSrc":\#($0),"HIDKeyboardModifierMappingDst":\#(0x700000000 + key.hid)}"# } : []
+// The play/pause key (F8) goes to whatever macOS thinks is playing and opens Apple Music
+// when nothing is. Remap it to a real F8 at all times and send play/pause to Spotify ourselves.
+let playKey = keys["F8"]!
+let handlePlay = CommandLine.arguments.contains("--play") && keyName != "F8"
+var playHotKeyRef: EventHotKeyRef?
+
+func hidutil(_ likeOn: Bool) {
+    let remap = (likeOn ? [key] : []) + (handlePlay ? [playKey] : [])
+    let maps = remap.flatMap { k in k.top.map { #"{"HIDKeyboardModifierMappingSrc":\#($0),"HIDKeyboardModifierMappingDst":\#(0x700000000 + k.hid)}"# } }
     let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/bin/hidutil")
     p.arguments = ["property", "--set", #"{"UserKeyMapping":["# + maps.joined(separator: ",") + "]}"]
     p.standardOutput = FileHandle.nullDevice
     try? p.run(); p.waitUntilExit()
+}
+
+// osascript launches Spotify if needed and waits until it can take the command.
+func playPause() {
+    let running = !NSRunningApplication.runningApplications(withBundleIdentifier: spotifyBundle).isEmpty
+    let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+    p.arguments = ["-e", "tell application \"Spotify\" to \(running ? "playpause" : "play")"]
+    p.standardOutput = FileHandle.nullDevice
+    try? p.run()
 }
 
 func setActive(_ on: Bool) {
@@ -207,7 +223,17 @@ func runAgent() {
     let app = NSApplication.shared
     app.setActivationPolicy(.prohibited)
     var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
-    InstallEventHandler(GetApplicationEventTarget(), { _, _, _ in likeCurrent(); return noErr }, 1, &spec, nil, nil)
+    InstallEventHandler(GetApplicationEventTarget(), { _, ev, _ in
+        var id = EventHotKeyID()
+        GetEventParameter(ev, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID),
+                          nil, MemoryLayout<EventHotKeyID>.size, nil, &id)
+        if id.id == 2 { playPause() } else { likeCurrent() }
+        return noErr
+    }, 1, &spec, nil, nil)
+    if handlePlay {
+        RegisterEventHotKey(UInt32(playKey.vk), 0, EventHotKeyID(signature: 0x53504c4b, id: 2),
+                            GetApplicationEventTarget(), 0, &playHotKeyRef)
+    }
 
     DistributedNotificationCenter.default().addObserver(forName: .init("com.spotify.client.PlaybackStateChanged"),
                                                         object: nil, queue: .main) { n in
@@ -220,13 +246,18 @@ func runAgent() {
         }
     }
     let running = !NSRunningApplication.runningApplications(withBundleIdentifier: spotifyBundle).isEmpty
+    if handlePlay { hidutil(false) }  // play key remap even while Spotify is closed
     setActive(running)
     if running {  // seed current track once (playback notifications only arrive on change)
         if let s = NSAppleScript(source: "tell application \"Spotify\" to id of current track")?.executeAndReturnError(nil).stringValue {
             currentTrack = s; prefetch(s)
         }
     }
-    signal(SIGTERM) { _ in hidutil(false); exit(0) }
+    signal(SIGTERM) { _ in
+        let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/bin/hidutil")
+        p.arguments = ["property", "--set", #"{"UserKeyMapping":[]}"#]
+        try? p.run(); p.waitUntilExit(); exit(0)
+    }
     app.run()
 }
 

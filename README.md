@@ -1,6 +1,6 @@
 # spotify-liked
 
-F3 likes the current song in Spotify. macOS only.
+F4 likes the current song in Spotify. macOS only.
 
 ## Install
 

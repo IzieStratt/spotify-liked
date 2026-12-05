@@ -1,4 +1,4 @@
-// spotify-liked: F3 saves the current Spotify track to Liked Songs while Spotify is running.
+// spotify-liked: F4 saves the current Spotify track to Liked Songs while Spotify is running.
 //   spotify-liked login <client_id>   one-time OAuth (PKCE) login
 //   spotify-liked                     run the agent (started by launchd)
 import AppKit
@@ -158,9 +158,9 @@ func likeCurrent() {
     }
 }
 
-// Remap the top-row F3 (Mission Control, Apple vendor usage 0xFF01/0x10) to a real F3 only while Spotify runs.
+// Remap the top-row F4 (Spotlight 0x0C/0x221 on newer Macs, Launchpad 0xFF01/0x04 on older) to a real F4 only while Spotify runs.
 func hidutil(_ on: Bool) {
-    let map = on ? #"{"UserKeyMapping":[{"HIDKeyboardModifierMappingSrc":0xFF0100000010,"HIDKeyboardModifierMappingDst":0x70000003C}]}"#
+    let map = on ? #"{"UserKeyMapping":[{"HIDKeyboardModifierMappingSrc":0xC00000221,"HIDKeyboardModifierMappingDst":0x70000003D},{"HIDKeyboardModifierMappingSrc":0xFF0100000004,"HIDKeyboardModifierMappingDst":0x70000003D}]}"#
                  : #"{"UserKeyMapping":[]}"#
     let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/bin/hidutil")
     p.arguments = ["property", "--set", map]; p.standardOutput = FileHandle.nullDevice
@@ -169,7 +169,7 @@ func hidutil(_ on: Bool) {
 
 func setActive(_ on: Bool) {
     if on, hotKeyRef == nil {
-        RegisterEventHotKey(UInt32(kVK_F3), 0, EventHotKeyID(signature: 0x53504c4b, id: 1),
+        RegisterEventHotKey(UInt32(kVK_F4), 0, EventHotKeyID(signature: 0x53504c4b, id: 1),
                             GetApplicationEventTarget(), 0, &hotKeyRef)
         hidutil(true); log("active")
     } else if !on, let h = hotKeyRef {
